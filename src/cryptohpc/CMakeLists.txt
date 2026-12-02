@@ -1,5 +1,5 @@
-add_library(keymanager STATIC keymanagers.hpp)
-set_target_properties(keymanager PROPERTIES LINKER_LANGUAGE CXX)
+add_library(cryptohpc_core INTERFACE)
 
-add_library(cipher STATIC ciphers.hpp)
-set_target_properties(cipher PROPERTIES LINKER_LANGUAGE CXX)
+# Exposes src/ so includes like <cryptohpc/cryptoint.hpp> work everywhere
+target_include_directories(cryptohpc_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_features(cryptohpc_core INTERFACE cxx_std_20)

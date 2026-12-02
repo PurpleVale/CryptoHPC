@@ -1,0 +1,5 @@
+add_subdirectory(cryptohpc)
+add_subdirectory(gui)
+
+add_executable(cryptohpc_demo main.cpp)
+target_link_libraries(cryptohpc_demo PRIVATE cryptohpc_core cryptohpc_options)

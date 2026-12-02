@@ -13,7 +13,9 @@ namespace CryptoHPC {
     assert_allowed_size(bits)
   public:
     static void encrypt() {}
-    static void decrypt() {}
+    static void decrypt() {
+      std::cout << "Decrypt Cipher" << std::endl;
+    }
   };
 
   template <int bits> class Cipher<RSA,bits> {

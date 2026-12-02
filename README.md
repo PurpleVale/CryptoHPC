@@ -78,20 +78,30 @@ The initial design is based on two concept maps of the main steps of each algori
 To be updated:
 ```
 CryptoHPC/
+├── .gitignore
 ├── CMakeLists.txt
+├── LICENSE
 ├── README.md
+├── compose.dev.yaml             # Docker Compose dev configuration
+├── assets/                      # GUI assets
+├── docker/                      # Docker setup
 ├── src/
 │   ├── main.cpp                 # demo
-│   └── cryptohpc/
+│   ├── CMakeLists.txt  
+│   ├── cryptohpc/
+│   │   ├── CMakeLists.txt
+│   │   ├── cryptohpc.hpp        # types, constants, enums
+│   │   ├── cryptoint.hpp        # arbitrary-precision integer
+│   │   ├── ciphers.hpp          # Cipher<RSA>, Cipher<XOR>
+│   │   └── keymanagers.hpp      # KeyManager<Symmetric/Asymmetric>
+│   └──gui/
 │       ├── CMakeLists.txt
-│       ├── cryptohpc.hpp        # types, constants, enums
-│       ├── cryptoint.hpp        # arbitrary-precision integer
-│       ├── ciphers.hpp          # Cipher<RSA>, Cipher<XOR>
-│       └── keymanagers.hpp      # KeyManager<Symmetric/Asymmetric>
-├── gui/
-│   ├── CMakeLists.txt
-│   └── gui.cpp                  # GUI front-end
-└── tests/                       # unit tests (to do)
+│       └── gui.cpp                  # GUI front-end
+└── tests/                           # unit tests (to do)
+        ├── CMakeLists.txt
+        ├── test_Ciphers.cpp
+        ├── test_CryptoInt.cpp
+        └── test_KeyManagers.cpp 
 ```
 
 ---
