@@ -1,5 +1,6 @@
 #include <gtkmm.h>
 #include <iostream>
+#include <cryptohpc/keymanagers.hpp>
 
 namespace {
   Gtk::Window* mainWindow = nullptr;
@@ -44,6 +45,7 @@ namespace {
 
   void save_rsa_key_button_clicked() {
     std::cerr << "save_rsa_key_button_clicked" << std::endl;
+    CryptoHPC::KeyManager<CryptoHPC::Symmetric,1024>::generate_key();
   }
 
   void save_dh_key_button_clicked() {
