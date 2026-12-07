@@ -3,7 +3,9 @@
 
 #include <array>
 #include <climits>
+#include <compare>
 #include <cstdint>
+#include <stdexcept>
 #include <iomanip>
 #include <ostream>
 #include <random>
@@ -16,15 +18,13 @@ namespace CryptoHPC {
     assert_allowed_size(bits)
 
     public:
-
     static constexpr size_t blocks = bits/BIT_BLOCK_LEN;
 
     std::array<bit_block_t, blocks> digits;
-    size_t top; // top non-zero block
+    size_t top; // index of the highest non-zero block (0 if the number is 0)
     bool negative;
     // bool flag;
 
-    // TODO: REMOVE AMBIGUITY
     CryptoInt(const std::array<bit_block_t, blocks>& arr, const bool negative = false)
     : digits(arr), negative(negative) {
       compute_top();
@@ -33,6 +33,7 @@ namespace CryptoHPC {
       }
     }
 
+    // Default constructor (initializes to 0) and single-block integer constructor
     CryptoInt(const bit_block_t number = 0,const bool negative = false) {
       // cannot have negative 0
       this->negative = number == 0 ? false : negative;
@@ -41,32 +42,33 @@ namespace CryptoHPC {
         this->digits[i] = 0;
       }
       this->digits[0] = number;
-
       this->top = 0;
     }
 
-    // random constructor
-    explicit CryptoInt(const bool odd = false) {
+    // Static factory for generating a random CryptoInt
+    static CryptoInt random(const bool odd = false) {
       std::random_device rnd;
       std::mt19937_64 prng(rnd());
-      this->negative = false;
-      for (auto i = 0; i < blocks; i++) {
-        this->digits[i] = prng();
+
+      std::array<bit_block_t, blocks> arr;
+      for (size_t i = 0; i < blocks; ++i) {
+        arr[i] = prng();
       }
 
-      compute_top();
-
+      CryptoInt<bits> result(arr, false);
       if (odd) {
-        make_odd();
+        result.make_odd();
       }
+      return result;
     }
 
     // Default Copy/Move should work for std::array with uint64_t
     CryptoInt(const CryptoInt<bits>&) = default;
     CryptoInt(CryptoInt<bits>&&) = default;
 
-    // copying from small to large
-    CryptoInt(const CryptoInt<bits/2>& other) {
+    // Widening constructor: copying from bits/2 to bits
+    // Note: For bits = 64, bits / 2 evaluates to 32, forcing the compiler to reference CryptoInt<32>. But 32 is not an allowed size, so CryptoInt<32> fails to compile. That's why there is the required!
+    CryptoInt(const CryptoInt<bits/2>& other) requires (bits > 64) {
       negative = other.negative;
       top = other.top;
       for (auto i = 0; i < blocks; i++) {
@@ -99,13 +101,17 @@ namespace CryptoHPC {
 
       if (digits[last_equal_block] != other.digits[last_equal_block]) {
         if (negative) {
-          return digits[0] < other.digits[0] ? std::strong_ordering::greater : std::strong_ordering::less;
+          return digits[last_equal_block] < other.digits[last_equal_block] ? std::strong_ordering::greater : std::strong_ordering::less;
         }
-        return digits[0] < other.digits[0] ? std::strong_ordering::less : std::strong_ordering::greater;
+        return digits[last_equal_block] < other.digits[last_equal_block] ? std::strong_ordering::less : std::strong_ordering::greater;
       }
 
       /* if (last_equal_block == 0) */ return std::strong_ordering::equal;
     }
+
+    // TODO: Define operator==
+    //       (A <=> B) == 0 does compile and work with your custom operator<=>.
+    //       But A == B and A != B will not compile for performance reasons (less you define operator==)
 
     CryptoInt<bits> operator+(const bit_block_t& number) const {
 
@@ -243,7 +249,7 @@ namespace CryptoHPC {
 
     CryptoInt<bits> operator-(const CryptoInt<bits> & other) const {
       CryptoInt<bits> minus_other = other;
-      minus_other.negative = !other.negative;
+      if (!other.is_zero()) minus_other.negative = !other.negative; // To avoid having -0 when *this and other are both 0
       return *this + minus_other;
     }
 
@@ -277,27 +283,33 @@ namespace CryptoHPC {
     }
 
     private:
-    CryptoInt<bits*2> square() const; // TODO
-    CryptoInt<bits/2> low() const {
+    CryptoInt<bits*2> square() const requires (bits < 4096); // TODO
 
+    // Returns the lower half of the integer (least significant blocks: [0, blocks/2 - 1])
+    CryptoInt<bits/2> low() const requires (bits > 64){
       std::array<bit_block_t, blocks/2> low_part;
+
       for (auto i = 0; i < blocks/2; i++) {
         low_part[i] = digits[i];
       }
 
-      CryptoInt<bits/2> low(low_part,negative);
-      return low;
+      return CryptoInt<bits/2>(low_part, negative);
     };
-    CryptoInt<bits/2> high() const{
 
+    // Returns the upper half of the integer (most significant blocks: [blocks/2, blocks - 1])
+    CryptoInt<bits/2> high() const requires (bits > 64) {
       std::array<bit_block_t, blocks/2> high_part;
-      for (auto i = blocks/2; i < blocks; i++) {
-        high_part[i] = digits[i];
+
+      // Read from the upper half of digits [blocks/2 .. blocks-1]
+      // and shift the write index by -blocks/2 so it maps to [0 .. blocks/2-1] in high_part
+      for (size_t i = blocks/2; i < blocks; ++i) {
+        high_part[i - blocks/2] = digits[i];
       }
 
-      CryptoInt<bits/2> high(high_part,negative);
-      return high;
-    };
+      return CryptoInt<bits/2>(high_part, negative);
+    }
+
+
 
     bool is_prime() const;
     bool is_odd() const {

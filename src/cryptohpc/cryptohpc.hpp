@@ -1,7 +1,3 @@
-//
-// Created by vale on 11/11/26.
-//
-
 #ifndef CRYPTOHPC_CRYPTOHPC_HPP
 #define CRYPTOHPC_CRYPTOHPC_HPP
 
