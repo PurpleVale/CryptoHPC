@@ -24,6 +24,6 @@ function(cryptohpc_add_test name)
 endfunction()
 
 # Tests
-cryptohpc_add_test(test_CryptoInt test_cryptoint_basic.cpp)
+cryptohpc_add_test(test_CryptoInt test_cryptoint_basic.cpp test_cryptoint_compare.cpp)
 cryptohpc_add_test(test_KeyManagers test_KeyManagers.cpp)
 cryptohpc_add_test(test_Ciphers test_Ciphers.cpp)
