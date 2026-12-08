@@ -1,3 +1,5 @@
+// Unit Tests to check the correctness of constructors (scalar and array), number of bits, top pointer, random
+
 #include <gtest/gtest.h>
 #include <cryptohpc/cryptoint.hpp>
 
