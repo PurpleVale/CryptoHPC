@@ -136,9 +136,40 @@ Tests compare our results against reference values to check correctness.
 
 ## Design decisions
 To be added. Examples by now:
-* The **size** of the integers (`CryptoInt<bits>`) **is fixed**. It is a template parameter, stored in a `std::array` of 64-bit limbs. The allowed sizes are: 64 to 4096 bits.
+* The **size** of the integers (`CryptoInt<bits>`) **is fixed**. It is a template parameter, stored in a `std::array` of 64-bit blocks. The allowed sizes are: 64 to 4096 bits.
 * Partial template specialization of (whole) classes in `ciphers.hpp` and `keymanagers.hpp`.
 * ecc. ecc.
+
+*To be moved in the report:*
+<details>
+<summary><strong>Mathematical Derivation: Symmetric Squaring & Overflow Bound</strong></summary>
+
+#### 1. Multi-Block Symmetric Squaring
+An unsigned integer $A$ stored across $n$ blocks in base $B = 2^{64}$ is represented as:
+$$A = \sum_{i=0}^{n-1} a_i B^i, \quad 0 \le a_i < B$$
+
+Expanding $A^2$ using the definition of $A$ gives:
+$$A^2 = \left(\sum_{i=0}^{n-1} a_i B^i\right) \left(\sum_{j=0}^{n-1} a_j B^j\right) = \sum_{i=0}^{n-1} \sum_{j=0}^{n-1} a_i a_j B^{i+j}$$
+
+Partitioning the index pairs into diagonal ($i = j$), upper-triangular ($i < j$), and lower-triangular ($i > j$) terms:
+$$A^2 = \sum_{i=0}^{n-1} a_i^2 B^{2i} + \sum_{0 \le i < j < n} a_i a_j B^{i+j} + \sum_{0 \le j < i < n} a_i a_j B^{i+j}$$
+
+Because integer multiplication is commutative ($a_i a_j = a_j a_i$), the two off-diagonal sums are identical and can collapse into a single sum multiplied by $2$:
+$$A^2 = \sum_{i=0}^{n-1} a_i^2 B^{2i} + 2 \sum_{0 \le i < j < n} a_i a_j B^{i+j}$$
+
+**Computational Gain:** Since we can compute only the off-diagonal terms ($i < j$), and adding the $n$ diagonal squares, `square()` reduces the number of $64 \times 64$-bit multiplications to:
+$$\frac{n(n-1)}{2} + n = \frac{n(n+1)}{2} \approx \frac{n^2}{2}$$
+This yields an approximate $2\times$ speedup in the inner loop of modular exponentiation.
+
+#### 2. 128-Bit Intermediate Overflow Bound
+During accumulation, each inner-loop step computes a block product plus an existing accumulator block and an incoming carry:
+$$\text{prod} = a_i a_j + r_{i+j} + \text{carry}$$
+
+Since every operand is a 64-bit unsigned integer bounded by $B - 1 = 2^{64} - 1$, the worst-case value at any step is:
+$$\max(\text{prod}) = (B - 1)(B - 1) + (B - 1) + (B - 1) = (B^2 - 2B + 1) + 2B - 2 = B^2 - 1 = 2^{128} - 1$$
+
+Because $2^{128} - 1$ is the exact maximum representable value of `unsigned __int128`, intermediate accumulation is guaranteed never to overflow regardless of the total bit-width of `CryptoInt<bits>`.
+</details>
 
 ---
 

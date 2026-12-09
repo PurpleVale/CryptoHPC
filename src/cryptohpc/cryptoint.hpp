@@ -111,7 +111,7 @@ namespace CryptoHPC {
 
     // TODO: Define operator==
     //       (A <=> B) == 0 does compile and work with your custom operator<=>.
-    //       But A == B and A != B will not compile for performance reasons (less you define operator==)
+    //       But A == B and A != B will not compile for performance reasons (unless you define operator==)
 
     CryptoInt<bits> operator+(const bit_block_t& number) const {
 
@@ -283,9 +283,75 @@ namespace CryptoHPC {
     }
 
     private:
-    CryptoInt<bits*2> square() const requires (bits < 4096); // TODO
 
-    // Returns the lower half of the integer (least significant blocks: [0, blocks/2 - 1])
+    /**
+    * @brief Computes (*this)^2 using 128-bit intermediates.
+    *
+    * Exploits symmetry: A^2 = sum(a_i^2 * B^(2i)) + 2 * sum_{i<j}(a_i * a_j * B^(i+j)) where B = 2^64.
+    * It uses 128-bit intermediates (unsigned __int128) which cover GCC/Clang on Linux and MinGW.
+    * Possible future implementation: the 32-bit splitting trick, to be able to compile also on MSVC. We can use
+    *                                 unsigned __int128 when available, otherwise the 32-bit case.
+    *
+    * @return Double-width non-negative CryptoInt<bits * 2>.
+     */
+    CryptoInt<bits*2> square() const requires (bits < 4096) {
+      if (is_zero()) {
+        return CryptoInt<bits * 2>(0);
+      }
+
+      std::array<bit_block_t, 2 * blocks> r{}; // zero-initialized result with double length (its blocks have 64-bit)
+
+      // A single block-by-block product + carry is at most 2^128 - 1, which fits in __uint128_t
+      // Max value: (2^64 - 1)^2 + (2^64 - 1) + (2^64 - 1) = 2^128 - 1 (no overflow)
+      __extension__ using u128 = unsigned __int128; // __extension__ silences -Wpedantic
+
+      // 1. Products: a_i * a_j for i < j (each computed once)
+      for (size_t i=0; i<=top; i++) {
+        bit_block_t carry = 0;
+        for (size_t j = i + 1; j<=top; ++j) {
+          //u128 since at most is 2^128-1
+          const u128 prod = static_cast<u128>(digits[i]) * digits[j]
+                                              + r[i + j] // we need to consider what was already accumulated in this column by earlier rows
+                                              + carry;
+          r[i + j] = static_cast<bit_block_t>(prod); // lower 64 bits
+          carry = static_cast<bit_block_t>(prod >> 64); // upper 64 bits
+        }
+        r[i+top+1] = carry; // to save the leftover carry that needs to go into the very next column: (i + top) + 1
+      }
+
+      // 2. Double the off-diagonal sum: 2 * sum_{i<j}(a_i * a_j * B^(i+j))
+      bit_block_t shifted_out = 0;
+      const size_t n = (top + 1); // number of blocks (because top is indexed from 0)
+      // 1-bit left shift across all 2*n active blocks:
+      for (size_t k = 0; k < 2 * n; k++) {
+        const bit_block_t next = r[k] >> 63; // before shifting r[k], save its MSB as carry for the next block
+        r[k] = (r[k] << 1) + shifted_out;
+        shifted_out = next;
+      }
+
+      // 3. Add the diagonal squares (a_i^2) into positions 2*i and 2*i + 1, propagating any resulting carry.
+      //    Each block a_i sits at place value B^i (where B = 2^64). Squaring it puts the result at place value B^{2i}.
+      //    But since (a_i)^2 is a 128-bit number, it takes up two consecutive 64-bit slots: 2*i and 2*i + 1.
+      u128 carry = 0;
+      for (size_t i = 0; i<=top; ++i) {
+        const u128 d = digits[i];
+        const u128 sq = d*d; //(a_i^2) is 64x64 -> 128-bit square
+
+        // Add full 128-bit sq + r[2*i] + carry (max: (2^64-1)^2 + (2^64-1) +1 = 2^128 - 2^64 + 1, fits in u128)
+        const u128 sum_lo = sq + r[2*i] + carry;
+        r[2 * i] = static_cast<bit_block_t>(sum_lo); // lower 64 bits
+        carry = sum_lo >> 64;                        // upper 64 bits + any carry
+
+        // Add remaining upper half into r[2*i + 1]
+        const u128 sum_hi = r[2*i+1] + carry;
+        r[2*i+1] =  static_cast<bit_block_t>(sum_hi); // keeps lower 64 bits
+        carry = sum_hi >> 64; // 0 or 1
+      }
+
+      return CryptoInt<bits * 2>(r, false); // always positive
+    }
+
+    // Returns the lower half of the integer (the least significant blocks: [0, blocks/2 - 1])
     CryptoInt<bits/2> low() const requires (bits > 64){
       std::array<bit_block_t, blocks/2> low_part;
 
@@ -300,8 +366,8 @@ namespace CryptoHPC {
     CryptoInt<bits/2> high() const requires (bits > 64) {
       std::array<bit_block_t, blocks/2> high_part;
 
-      // Read from the upper half of digits [blocks/2 .. blocks-1]
-      // and shift the write index by -blocks/2 so it maps to [0 .. blocks/2-1] in high_part
+      // Read from the upper half of digits [blocks/2 ... blocks-1]
+      // and shift the write index by -blocks/2 so it maps to [0 ... blocks/2-1] in high_part
       for (size_t i = blocks/2; i < blocks; ++i) {
         high_part[i - blocks/2] = digits[i];
       }
