@@ -1,6 +1,7 @@
 #ifndef CRYPTOHPC_CRYPTOBIT_H
 #define CRYPTOHPC_CRYPTOBIT_H
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <compare>
@@ -33,41 +34,78 @@ namespace CryptoHPC {
       }
     }
 
-    // Default constructor (initializes to 0) and single-block integer constructor
-    CryptoInt(const bit_block_t number = 0,const bool negative = false) {
+    CryptoInt(const bit_block_t number,const bool negative = false) {
       // cannot have negative 0
       this->negative = number == 0 ? false : negative;
 
-      for (auto i = 1; i < blocks; i++) {
+      for (bit_block_t i = 1; i < blocks; i++) {
         this->digits[i] = 0;
       }
       this->digits[0] = number;
       this->top = 0;
     }
 
-    // Static factory for generating a random CryptoInt
-    static CryptoInt random(const bool odd = false) {
+    // random constructor
+    CryptoInt() {
       std::random_device rnd;
       std::mt19937_64 prng(rnd());
-
-      std::array<bit_block_t, blocks> arr;
-      for (size_t i = 0; i < blocks; ++i) {
-        arr[i] = prng();
+      this->negative = false;
+      for (bit_block_t i = 0; i < blocks; i++) {
+        this->digits[i] = prng();
       }
 
-      CryptoInt<bits> result(arr, false);
-      if (odd) {
-        result.make_odd();
-      }
-      return result;
+      top = 0;
+      compute_top();
+
+      make_odd();
     }
 
-    // Default Copy/Move should work for std::array with uint64_t
+    CryptoInt(std::string base64) {
+
+      negative = false;
+
+      bit_block_t last_index = base64.length() - 1;
+
+      for (bit_block_t i = 0; i < blocks; i++) {
+        bit_block_t digit = 0;
+
+        auto initial_shift = i%3 == 0 ? 0 :
+                                i%3 == 1 ? 2 : 4;
+        auto carried_bits_mask = i%3 == 0 ? 0x0000000000000000 :
+                                    i%3 == 1 ? 0x0000000000000030 : 0x0000000000000003C;
+        auto last_bits_mask = i%3 == 0 ? 0x000000000000000f :
+                                 i%3 == 1 ? 0x0000000000000003 : 0x0000000000000000;
+        auto shift_for_carry = i%3 == 0 ? 0 :
+                                  i%3 == 1 ? 4 : 2;
+
+        if (i%3 != 0) {
+          digit = digit | ((from_base64(base64[last_index+1]) & carried_bits_mask) >> shift_for_carry);
+        }
+
+        bit_block_t j = 0;
+        for (j = 0; j < (BIT_BLOCK_LEN/6); ++j) {
+          digit = digit | ( from_base64(base64[last_index]) << (6*j + initial_shift) );
+          last_index--;
+        }
+
+        if (i%3 != 2) {
+          digit = digit | ( (from_base64(base64[last_index]) & last_bits_mask) << (6*j + initial_shift) );
+          last_index--;
+        }
+
+        digits[i] = digit;
+
+      }
+
+      top = 0;
+      compute_top();
+    }
+
     CryptoInt(const CryptoInt<bits>&) = default;
     CryptoInt(CryptoInt<bits>&&) = default;
 
-    // Widening constructor: copying from bits/2 to bits
-    // Note: For bits = 64, bits / 2 evaluates to 32, forcing the compiler to reference CryptoInt<32>. But 32 is not an allowed size, so CryptoInt<32> fails to compile. That's why there is the required!
+    // copying from bits/2 to this size
+    // bits < 64 => bits/2 < 32, not an allowed size.
     CryptoInt(const CryptoInt<bits/2>& other) requires (bits > 64) {
       negative = other.negative;
       top = other.top;
@@ -79,12 +117,11 @@ namespace CryptoHPC {
     ~CryptoInt() = default;
 
     /**
-    * @brief Three-way comparison operator providing strong ordering
-    * This custom `operator<=>` automatically synthesizes `<`, `<=`, `>`, and `>=`
-    * @param other The `CryptoInt` to compare against.
-    * @return `std::strong_ordering::less` if `*this < other`,
-    *         `std::strong_ordering::equal` if `*this == other`, or
-    *         `std::strong_ordering::greater` if `*this > other`.
+    * @brief Three-way comparison operator with strong ordering.
+    * @param other The CryptoInt to compare to.
+    * @return std::strong_ordering::less if *this < other,
+    *         std::strong_ordering::equal if *this == other, or
+    *         std::strong_ordering::greater if *this > other.
     */
     std::strong_ordering operator<=>(const CryptoInt& other) const {
 
@@ -109,26 +146,29 @@ namespace CryptoHPC {
 
       if (digits[last_equal_block] != other.digits[last_equal_block]) {
         if (negative) {
-          return digits[last_equal_block] < other.digits[last_equal_block] ? std::strong_ordering::greater : std::strong_ordering::less;
+          return digits[0] < other.digits[0] ? std::strong_ordering::greater : std::strong_ordering::less;
         }
-        return digits[last_equal_block] < other.digits[last_equal_block] ? std::strong_ordering::less : std::strong_ordering::greater;
+        return digits[0] < other.digits[0] ? std::strong_ordering::less : std::strong_ordering::greater;
       }
 
       /* if (last_equal_block == 0) */ return std::strong_ordering::equal;
     }
 
-    // TODO: Define operator==
-    //       (A <=> B) == 0 does compile and work with your custom operator<=>.
-    //       But A == B and A != B will not compile for performance reasons (unless you define operator==)
+    bool operator==(const CryptoInt<bits>& other) const {
+      if (negative != other.negative) return false;
+      if (top != other.top) return false;
+      for (bit_block_t i = 0; i < blocks; i++) {
+        if (digits[i] != other.digits[i]) return false;
+      }
+       return true;
+    }
 
     /**
-    * @brief Adds a single unsigned 64-bit block (`bit_block_t`) to this `CryptoInt<bits>`.
-    * Fast path for adding a small non-negative scalar. If `*this` is negative,
-    * falls back to `operator+(const CryptoInt<bits>&)`.
-    *
-    * @param number Unsigned 64-bit value to be added
-    * @return Sum as a `CryptoInt<bits>`.
-    * @throws std::overflow_error If the result exceeds the representable range of `bits`.
+    * @brief Adds a small integer to *this.
+    * Shortcut for small additions.
+    * @param number value to be added
+    * @return Sum.
+    * @throws std::overflow_error If overflow occurs.
     */
     CryptoInt<bits> operator+(const bit_block_t& number) const {
 
@@ -136,7 +176,7 @@ namespace CryptoHPC {
         CryptoInt<bits> result(*this);
 
         bit_block_t carry = number;
-        for (auto i = 0; i < blocks; i++) {
+        for (bit_block_t i = 0; i < blocks; i++) {
           result.digits[i] = this->digits[i] + carry;
           if (this->digits[i] > result.digits[i]) {
             carry = 1;
@@ -157,12 +197,12 @@ namespace CryptoHPC {
     }
 
     /**
-    * @brief Adds two full-width `CryptoInt<bits>` values using two's-complement block arithmetic.
-    * Handles all sign combinations (positive, negative, and zero).
+    * @brief Adds two CryptoInt.
+    * Handles all sign combinations with 2's complement.
     *
     * @param other The right-hand operand
-    * @return Sum as a `CryptoInt<bits>`
-    * @throws std::overflow_error If the result overflows `bits` bits
+    * @return Sum
+    * @throws std::overflow_error If overflow occurs.
     */
     CryptoInt<bits> operator+(const CryptoInt<bits>& other) const {
 
@@ -189,7 +229,7 @@ namespace CryptoHPC {
       if (other.negative) convert_to_2s_complement(right_digits);
 
       bit_block_t carry = 0;
-      for (auto i = 0; i < blocks; i++) {
+      for (bit_block_t i = 0; i < blocks; i++) {
         result.digits[i] = left_digits[i] + right_digits[i] + carry;
 
         if (
@@ -234,7 +274,7 @@ namespace CryptoHPC {
       // the first bit of the last carry is 1 if the result is negative
       if (last_left_bits % 2 == 1) {
         auto is_all_zeros = true;
-        for (auto i = 0; i < blocks && is_all_zeros; i++) {
+        for (bit_block_t i = 0; i < blocks && is_all_zeros; i++) {
           if (result.digits[i] != 0) is_all_zeros = false;
         }
         if (is_all_zeros) {
@@ -249,21 +289,19 @@ namespace CryptoHPC {
     }
 
     /**
-    * @brief Subtracts a single 64-bit unsigned block (`bit_block_t`) from this `CryptoInt<bits>`.
-    * Fast path for subtracting a small non-negative scalar. It is used when `*this` is negative and
-    * we can sum their modulus and then consider sign -. When `*this` is non-negative, falls back
-    * to `operator-(const CryptoInt<bits>&)`.
+    * @brief Subtracts a small integer from *this.
+    * Shortcut for subtracting. Used when *this is negative and no overflow.
     *
-    * @param number Unsigned 64-bit value to subtract
-    * @return Difference as a `CryptoInt<bits>`
-    * @throws std::overflow_error If the result overflows `bits` bits
+    * @param number value to subtract
+    * @return Difference
+    * @throws std::overflow_error If overflow occurs.
     */
     CryptoInt<bits> operator-(const bit_block_t& number) const {
       if (negative) {
         CryptoInt<bits> result(*this);
 
         bit_block_t carry = number;
-        for (auto i = 0; i < blocks; i++) {
+        for (bit_block_t i = 0; i < blocks; i++) {
           result.digits[i] = this->digits[i] + carry;
           if (this->digits[i] > result.digits[i]) {
             carry = 1;
@@ -283,93 +321,200 @@ namespace CryptoHPC {
     }
 
     /**
-    * @brief Subtracts another `CryptoInt<bits>` from this integer.
-    * Negates `other` (preserving non-negative zero) and delegates to
-    * `operator+(const CryptoInt<bits>&)`.
+    * @brief Subtracts another CryptoInt from *this.
     *
     * @param other The subtrahend
-    * @return Difference as a `CryptoInt<bits>`
-    * @throws std::overflow_error If the result overflows `bits` bits
+    * @return Difference
+    * @throws std::overflow_error If overflow occurs.
     */
     CryptoInt<bits> operator-(const CryptoInt<bits> & other) const {
       CryptoInt<bits> minus_other = other;
-      if (!other.is_zero()) minus_other.negative = !other.negative; // To avoid having -0 when *this and other are both 0
+      if (!other.is_zero()) // To avoid having -0 when *this and other are both 0
+        minus_other.negative = !other.negative;
       return *this + minus_other;
+    }
+
+    /**
+    * @brief Bitwise negation.
+    *
+    * @return The bitwise negated integer
+    */
+    CryptoInt<bits> operator~() const {
+      std::array<bit_block_t, blocks> negated_digits{};
+
+      for (bit_block_t i = 0; i < blocks; i++) {
+        negated_digits[i] = ~digits[i];
+      }
+
+      return CryptoInt<bits>(negated_digits);
+    }
+
+    /**
+    * @brief Bitwise AND with another CryptoInt.
+    *
+    * @param other The rhs.
+    * @return the two integers bitwise and-ed
+    */
+    CryptoInt<bits> operator&(const CryptoInt<bits> & other) const {
+      std::array<bit_block_t, blocks> and_digits{};
+
+      for (bit_block_t i = 0; i < blocks; i++) {
+        and_digits[i] = digits[i] & other.digits[i];
+      }
+
+      return CryptoInt<bits>(and_digits);
+    }
+
+    /**
+    * @brief Bitwise OR with another CryptoInt.
+    *
+    * @param other The rhs.
+    * @return the two integers bitwise or-ed
+    */
+    CryptoInt<bits> operator|(const CryptoInt<bits> & other) const {
+      std::array<bit_block_t, blocks> or_digits{};
+
+      for (bit_block_t i = 0; i < blocks; i++) {
+        or_digits[i] = digits[i] | other.digits[i];
+      }
+
+      return CryptoInt<bits>(or_digits);
+    }
+
+    /**
+    * @brief Bitwise XOR with another CryptoInt.
+    *
+    * @param other The rhs.
+    * @return the two integers bitwise xor-ed
+    */
+    CryptoInt<bits> operator^(const CryptoInt<bits> & other) const {
+      std::array<bit_block_t, blocks> xor_digits{};
+
+      for (bit_block_t i = 0; i < blocks; i++) {
+        xor_digits[i] = digits[i] ^ other.digits[i];
+      }
+
+      return CryptoInt<bits>(xor_digits);
+    }
+
+    /**
+    * @brief Right shift this integer.
+    *
+    * @param shift The number of bits to move to the right
+    * @return *this shifted to the right
+    */
+    CryptoInt<bits> operator>>(const bit_block_t shift) const {
+      if (shift == 0) return *this;
+      if (shift >= bits || shift >= (top+1)*BIT_BLOCK_LEN) return CryptoInt<bits>(0);
+
+      const auto shifted_blocks = shift / BIT_BLOCK_LEN;
+      const auto real_shift = shift % BIT_BLOCK_LEN;
+
+      bit_block_t shift_mask = ALL_ONES_BLOCK;
+      shift_mask >>= real_shift;
+      shift_mask <<= real_shift;
+      shift_mask = ~shift_mask;
+
+      CryptoInt<bits> result(0);
+
+      for (bit_block_t i = shifted_blocks; i < blocks; i++) {
+        result.digits[i-shifted_blocks] = digits[i] >> real_shift;
+        if (i<blocks-1) {
+          result.digits[i-shifted_blocks] |= ((digits[i+1] & shift_mask) << (BIT_BLOCK_LEN-real_shift));
+        }
+      }
+
+      return result;
+    }
+
+    /**
+    * @brief Left shift this integer.
+    *
+    * @param shift The number of bits to move to the left
+    * @return *this shifted to the left
+    */
+    CryptoInt<bits> operator<<(const bit_block_t shift) const {
+      if (shift == 0) return *this;
+      if (shift >= bits) return CryptoInt<bits>(0);
+
+      const auto shifted_blocks = shift / BIT_BLOCK_LEN;
+      const auto real_shift = shift % BIT_BLOCK_LEN;
+
+      bit_block_t shift_mask = ALL_ONES_BLOCK;
+      shift_mask <<= real_shift;
+      shift_mask >>= real_shift;
+      shift_mask = ~shift_mask;
+
+      CryptoInt<bits> result(0);
+
+      for (bit_block_t i = 0; i < blocks-shifted_blocks; i++) {
+        result.digits[i+shifted_blocks] = digits[i] << real_shift;
+        if (i!=0) {
+         result.digits[i+shifted_blocks] |= ((digits[i-1] & shift_mask) >> (BIT_BLOCK_LEN-real_shift));
+        }
+      }
+
+      return result;
     }
 
 
     /**
-     * @brief Computes the exact double-width product between this CryptoInt and another of the same bit-width
+     * @brief Computes product between this and another CryptoInt.
      *
-     * Computes the exact product using block-by-block multiplication with 128-bit
-     * intermediates and returns a double-width result so that multiplication never
-     * overflows. Only non-zero blocks are processed.
-     *
-     * @param other The right-hand operand (must have the same bit-width).
-     * @return CryptoInt<bits * 2> The exact signed product of `*this` and `other`.
+     * @param other The rhs.
+     * @return The Product without overflow.
      */
-    CryptoInt<bits*2> mul_wide(const CryptoInt<bits>& other) const requires (bits < 4096){
+    CryptoInt<bits*2> multiply(const CryptoInt<bits>& other) const requires (bits < 4096){
       if (is_zero() || other.is_zero()) {
         return CryptoInt<bits*2>(0);
       }
 
-      std::array<bit_block_t, 2 * blocks> res = mul_raw(other);
+      std::array<bit_block_t, 2 * blocks> res = multiply_blocks(other);
 
-      // result is negative if and only if the two operands have different signs
       return CryptoInt<bits*2>(res, negative != other.negative);
     }
 
     /**
-    * @brief Multiplies two CryptoInts and returns a same-width result
+    * @brief Multiplies two CryptoInts
     *
-    * Computes the full product and truncates it to bits if it fits.
-    * It works for all allowed bit-widths including bits == 4096.
+    * Computes the full product if no overflow occurs.
     *
-    * @param other The right-hand operand.
-    * @return CryptoInt<bits> The signed product of `*this` and `other`.
-    * @throws std::overflow_error If the product requires more than bits
-    *         (i.e., any block in the upper half of the raw product is non-zero).
+    * @param other The rhs.
+    * @return The product.
+    * @throws std::overflow_error If an overflow occurs.
     */
     CryptoInt<bits> operator*(const CryptoInt<bits>& other) const {
       if (is_zero() || other.is_zero()) {
         return CryptoInt<bits>(0);
       }
 
-      // temporary buffer to store the long result
-      std::array<bit_block_t, 2 * blocks> res = mul_raw(other);
+      std::array<bit_block_t, 2 * blocks> res = multiply_blocks(other);
 
-      // check if any block in the upper half is non-zero
-      for (size_t i = blocks; i < 2 * blocks; i++) {
+      // check if any block in the high part is non-zero
+      for (size_t i = blocks; i < 2 * blocks; ++i) {
         if (res[i] != 0) {
           throw std::overflow_error("Overflow has occurred");
         }
       }
 
-      // return a value with the same-width
-      std::array<bit_block_t, blocks> low_half;
+      // return the low part
+      std::array<bit_block_t, blocks> low;
       for (size_t i = 0; i < blocks; i++) {
-        low_half[i] = res[i];
+        low[i] = res[i];
       }
 
-      return CryptoInt<bits>(low_half, negative != other.negative);
+      return CryptoInt<bits>(low, negative != other.negative);
     }
 
     // TODO
     CryptoInt operator/(const CryptoInt &) const;
     CryptoInt operator%(const CryptoInt &) const;
 
-    // TODO: I DON'T THINK THESE CAN BE IMPLEMENTED BECAUSE BIT DISPARITY
-    // CryptoInt operator+=(const CryptoInt &) const;
-    // CryptoInt operator-=(const CryptoInt &) const;
-    // CryptoInt operator*=(const CryptoInt &) const;
-    // CryptoInt operator/=(const CryptoInt &) const;
-    // CryptoInt operator%=(const CryptoInt &) const;
-
     /**
-    * @brief Stream insertion operator outputting the sign and space-separated hexadecimal blocks (MSB first).
+    * @brief Nicely output the number in hexadecimal signed form.
     * @param os    Output stream
-    * @param other The `CryptoInt` to print
-    * @return Reference to the output stream `os`
+    * @param other The CryptoInt to print
+    * @return Reference to the output stream
     */
     friend std::ostream& operator<< (std::ostream& os, const CryptoInt<bits>& other) {
       std::stringstream stream;
@@ -388,17 +533,68 @@ namespace CryptoHPC {
       return os << stream.str();
     }
 
-    private:
+    /**
+    * @brief Nicely output the number in base64 form with possible prefix and suffix.
+    * @param prefix The prefix
+    * @param suffix The suffix
+    * @return The string representation of the number.
+    */
+    [[nodiscard]] std::string to_base64(const std::string prefix = "", const std::string suffix = "") const {
+
+      std::array<char,(bits/6)+1> base64_rep;
+      auto last_char_index = 0;
+
+      for (bit_block_t i = 0; i < blocks; ++i) {
+
+        constexpr bit_block_t mask = 0x000000000000003f;
+        auto initial_shift = i%3 == 0 ? 0 :
+                                i%3 == 1 ? 2 : 4;
+        auto carried_bits_mask = i%3 == 0 ? 0x0000000000000003 :
+                                    i%3 == 1 ? 0x000000000000000f : 0x0000000000000000;
+        auto carried_bits_shift = i%3 == 0 ? 4 :
+                                     i%3 == 1 ? 2 : 0;
+
+
+        auto digit = digits[i] >> initial_shift;
+
+        for (bit_block_t j = 0; j < (BIT_BLOCK_LEN/6); ++j) {
+          base64_rep[last_char_index] = to_base64(digit & mask);
+          last_char_index++;
+          digit = digit >> 6;
+        }
+
+        if (i == blocks-1) {
+          base64_rep[last_char_index] = to_base64(digit & mask);
+        } else {
+          if (i%3 != 2) {
+            digit = digit + ((digits[i+1] & carried_bits_mask) << carried_bits_shift);
+            base64_rep[last_char_index] = to_base64(digit & mask);
+            last_char_index++;
+          }
+        }
+      }
+
+      std::reverse(std::begin(base64_rep), std::end(base64_rep));
+
+      std::string base64 = !prefix.empty() ? prefix + "\t" : "";
+      for (auto digit : base64_rep) {
+        base64 += digit;
+      }
+      base64 += !suffix.empty() ? "\t"+suffix : "";
+      return base64;
+    }
+
 
     /**
-     * @brief Computes `(*this)^2` using 128-bit intermediate arithmetic.
+     * @brief The square.
      *
-     * Exploits symmetry: $A^2 = \sum_i a_i^2 B^{2i} + 2 \sum_{i<j} a_i a_j B^{i+j}$ with $B = 2^{64}$,
-     * cutting block multiplications nearly in half compared to general multiplication.
+     * Computes the square efficiently by exploiting symmetries.
+     * $A^2 = \sum_i a_i^2 B^{2i} + 2 \sum_{i<j} a_i a_j B^{i+j}$ with $B = 2^{BLOCK_SIZE}$,
      *
-     * @return Double-width, non-negative `CryptoInt<bits * 2>`.
-     * @note Uses `unsigned __int128` (GCC/Clang). A portable 32-bit-halves fallback can be added for MSVC.
+     * @return The square.
+     * @note Uses unsigned __int128 (GCC/Clang). A portable 32-bit-halves fallback can be added for MSVC.
      */
+    // TODO: check logic
     CryptoInt<bits*2> square() const requires (bits < 4096) {
       if (is_zero()) {
         return CryptoInt<bits * 2>(0);
@@ -413,8 +609,8 @@ namespace CryptoHPC {
       for (size_t i=0; i<top; i++) {
         bit_block_t carry = 0;
         for (size_t j = i + 1; j<=top; ++j) {
-          //u128 since at most is 2^128-1
-          const u128 prod = static_cast<u128>(digits[i]) * digits[j]
+          //uint128_t since at most is 2^128-1
+          const uint128_t prod = static_cast<uint128_t>(digits[i]) * digits[j]
                                               + r[i + j] // we need to consider what was already accumulated in this column by earlier rows
                                               + carry;
           r[i + j] = static_cast<bit_block_t>(prod); // lower 64 bits
@@ -436,18 +632,18 @@ namespace CryptoHPC {
       // 3. Add the diagonal squares (a_i^2) into positions 2*i and 2*i + 1, propagating any resulting carry.
       //    Each block a_i sits at place value B^i (where B = 2^64). Squaring it puts the result at place value B^{2i}.
       //    But since (a_i)^2 is a 128-bit number, it takes up two consecutive 64-bit slots: 2*i and 2*i + 1.
-      u128 carry = 0;
+      uint128_t carry = 0;
       for (size_t i = 0; i<=top; ++i) {
-        const u128 d = digits[i];
-        const u128 sq = d*d; //(a_i^2) is 64x64 -> 128-bit square
+        const uint128_t d = digits[i];
+        const uint128_t sq = d*d; //(a_i^2) is 64x64 -> 128-bit square
 
-        // Add full 128-bit sq + r[2*i] + carry (max: (2^64-1)^2 + (2^64-1) +1 = 2^128 - 2^64 + 1, fits in u128)
-        const u128 sum_lo = sq + r[2*i] + carry;
+        // Add full 128-bit sq + r[2*i] + carry (max: (2^64-1)^2 + (2^64-1) +1 = 2^128 - 2^64 + 1, fits in uint128_t)
+        const uint128_t sum_lo = sq + r[2*i] + carry;
         r[2 * i] = static_cast<bit_block_t>(sum_lo); // lower 64 bits
         carry = sum_lo >> 64;                        // upper 64 bits + any carry
 
         // Add remaining upper half into r[2*i + 1]
-        const u128 sum_hi = r[2*i+1] + carry;
+        const uint128_t sum_hi = r[2*i+1] + carry;
         r[2*i+1] =  static_cast<bit_block_t>(sum_hi); // keeps lower 64 bits
         carry = sum_hi >> 64; // 0 or 1
       }
@@ -456,8 +652,8 @@ namespace CryptoHPC {
     }
 
     /**
-    * @brief Extracts the lower half of the integer (the least significant blocks `[0, blocks/2 - 1]`).
-    * @return Half-width `CryptoInt<bits/2>` preserving the sign of `*this` (unless zero)
+    * @brief Extracts the lower half of the integer.
+    * @return The lower half with the sign of *this (unless zero)
     */
     CryptoInt<bits/2> low() const requires (bits > 64){
       std::array<bit_block_t, blocks/2> low_part;
@@ -470,14 +666,12 @@ namespace CryptoHPC {
     };
 
     /**
-    * @brief Extracts the upper half of the integer (most significant blocks `[blocks/2, blocks - 1]`).
-    * @return Half-width `CryptoInt<bits/2>` preserving the sign of `*this` (unless zero)
+    * @brief Extracts the upper half of the integer.
+    * @return The upper half with the sign of *this (unless zero)
     */
     CryptoInt<bits/2> high() const requires (bits > 64) {
       std::array<bit_block_t, blocks/2> high_part;
 
-      // Read from the upper half of digits [blocks/2 ... blocks-1]
-      // and shift the write index by -blocks/2 so it maps to [0 ... blocks/2-1] in high_part
       for (size_t i = blocks/2; i < blocks; ++i) {
         high_part[i - blocks/2] = digits[i];
       }
@@ -485,51 +679,58 @@ namespace CryptoHPC {
       return CryptoInt<bits/2>(high_part, negative);
     }
 
-    /**
-    * @brief Computes the raw unsigned block-by-block product of `*this` and `other`
-    *
-    * Performs multiplication over the non-zero blocks using 128-bit intermediates to avoid per-block carry overflow.
-    * Signs are ignored; callers are responsible for computing the resulting sign and handling zero operands.
-    *
-    * @param other The right-hand operand (same bit-width).
-    * @return std::array<bit_block_t, 2 * blocks> Double-width block array holding |`*this`| * |`other`|.
-    */
-    std::array<bit_block_t, 2 * blocks> mul_raw(const CryptoInt<bits>& other) const {
-      // number of non-zero blocks for the two factors
-      const size_t num_block_a = top + 1;
-      const size_t num_block_b = other.top + 1;
 
-      // compute the full product into a double-width (at most 2 * blocks)
+    private:
+    /**
+    * @brief Computes unsigned per-block product of *this and other
+    *
+    * Multiply the non-zero blocks using 128-bit intermediates to avoid overflow.
+    *
+    * @param other The rhs.
+    * @return The unsigned product as a block array.
+    */
+    // TODO: check logic of this, it's weird
+    std::array<bit_block_t, 2 * blocks> multiply_blocks(const CryptoInt<bits>& other) const {
+
+      const size_t num_block_lhs = top + 1;
+      const size_t num_block_rhs = other.top + 1;
+
       std::array<bit_block_t, 2*blocks> out{};
 
-      for (size_t i = 0; i < num_block_a; i++) {
+      for (size_t i = 0; i < num_block_lhs; i++) {
         bit_block_t carry = 0;
 
         // multiplies a[i] by every block b[j] of the second number, adding both the previous partial sum
         // already sitting in out[i + j] and the carry from the previous step
-        for (size_t j = 0; j < num_block_b; j++) {
+        for (size_t j = 0; j < num_block_rhs; j++) {
 
           // maximum value (2^64 -1)^2 + 2*(2^64 - 1) = 2^128 - 1
-          const u128 t = static_cast<u128>(digits[i]) * other.digits[j] + out[i + j] + carry;
+          const uint128_t t = static_cast<uint128_t>(digits[i]) * other.digits[j] + out[i + j] + carry;
           out[i + j] = static_cast<bit_block_t>(t);
           carry = static_cast<bit_block_t>(t >> 64);
         }
-        out[i + num_block_b] = carry; // after finishing row i, we write the final carry in the last free slot
+        out[i + num_block_rhs] = carry; // after finishing row i, we write the final carry in the last free slot
       }
 
       return out;
     }
 
+    // TODO
     bool is_prime() const;
+
+
     bool is_odd() const {
       return (digits[0] % 2) == 1;
     }
+
     bool is_zero() const {
       return top == 0 && digits[0] == 0;
     }
+
     bool is_negative() const {
       return negative;
     }
+
     bool is_one() const {
       return top == 0 && digits[0] == 1 && !negative;
     }
@@ -553,15 +754,15 @@ namespace CryptoHPC {
 
     static bool convert_to_2s_complement(std::array<bit_block_t,blocks>& arr) {
       // NOT applied on all the bits
-      for (auto i = 0; i < blocks; i++) {
+      for (bit_block_t i = 0; i < blocks; i++) {
         arr[i] = ~arr[i];
       }
       // add one
       bool carry = true;
-      for (auto i = 0; i < blocks && carry; i++) {
+      for (bit_block_t i = 0; i < blocks && carry; i++) {
         bit_block_t old = arr[i];
-        ++arr[i];
-        if (old > arr[i]) { //overflow occurred
+        arr[i] = arr[i] + (carry?1:0);
+        if (old > arr[i]) { //overflow occured
           carry = true;
         } else {
           carry = false;
@@ -569,6 +770,53 @@ namespace CryptoHPC {
       }
       return carry;
     }
+
+    static char to_base64(const uint8_t number) {
+      switch (number) {
+        case  0: return 'A'; case  1: return 'B'; case  2: return 'C'; case  3: return 'D';
+        case  4: return 'E'; case  5: return 'F'; case  6: return 'G'; case  7: return 'H';
+        case  8: return 'I'; case  9: return 'J'; case 10: return 'K'; case 11: return 'L';
+        case 12: return 'M'; case 13: return 'N'; case 14: return 'O'; case 15: return 'P';
+        case 16: return 'Q'; case 17: return 'R'; case 18: return 'S'; case 19: return 'T';
+        case 20: return 'U'; case 21: return 'V'; case 22: return 'W'; case 23: return 'X';
+        case 24: return 'Y'; case 25: return 'Z'; case 26: return 'a'; case 27: return 'b';
+        case 28: return 'c'; case 29: return 'd'; case 30: return 'e'; case 31: return 'f';
+        case 32: return 'g'; case 33: return 'h'; case 34: return 'i'; case 35: return 'j';
+        case 36: return 'k'; case 37: return 'l'; case 38: return 'm'; case 39: return 'n';
+        case 40: return 'o'; case 41: return 'p'; case 42: return 'q'; case 43: return 'r';
+        case 44: return 's'; case 45: return 't'; case 46: return 'u'; case 47: return 'v';
+        case 48: return 'w'; case 49: return 'x'; case 50: return 'y'; case 51: return 'z';
+        case 52: return '0'; case 53: return '1'; case 54: return '2'; case 55: return '3';
+        case 56: return '4'; case 57: return '5'; case 58: return '6'; case 59: return '7';
+        case 60: return '8'; case 61: return '9'; case 62: return '+'; case 63: return '/';
+
+        default: return '=';
+      }
+    }
+
+    static bit_block_t from_base64(const char character) {
+      switch (character) {
+        case 'A': return  0; case 'B': return  1; case 'C': return  2; case 'D': return  3;
+        case 'E': return  4; case 'F': return  5; case 'G': return  6; case 'H': return  7;
+        case 'I': return  8; case 'J': return  9; case 'K': return 10; case 'L': return 11;
+        case 'M': return 12; case 'N': return 13; case 'O': return 14; case 'P': return 15;
+        case 'Q': return 16; case 'R': return 17; case 'S': return 18; case 'T': return 19;
+        case 'U': return 20; case 'V': return 21; case 'W': return 22; case 'X': return 23;
+        case 'Y': return 24; case 'Z': return 25; case 'a': return 26; case 'b': return 27;
+        case 'c': return 28; case 'd': return 29; case 'e': return 30; case 'f': return 31;
+        case 'g': return 32; case 'h': return 33; case 'i': return 34; case 'j': return 35;
+        case 'k': return 36; case 'l': return 37; case 'm': return 38; case 'n': return 39;
+        case 'o': return 40; case 'p': return 41; case 'q': return 42; case 'r': return 43;
+        case 's': return 44; case 't': return 45; case 'u': return 46; case 'v': return 47;
+        case 'w': return 48; case 'x': return 49; case 'y': return 50; case 'z': return 51;
+        case '0': return 52; case '1': return 53; case '2': return 54; case '3': return 55;
+        case '4': return 56; case '5': return 57; case '6': return 58; case '7': return 59;
+        case '8': return 60; case '9': return 61; case '+': return 62; case '/': return 63;
+
+        default: return 64;
+      }
+    }
+
   };
 }
 

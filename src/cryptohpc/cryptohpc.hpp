@@ -19,7 +19,7 @@ bits ==  512 || bits == 1024 || bits == 2048 || bits == 4096, \
 
 namespace CryptoHPC {
 
-  __extension__ using u128 = unsigned __int128;
+  __extension__ using uint128_t = unsigned __int128;
 
   enum CipherType {
     RSA,
@@ -30,7 +30,6 @@ namespace CryptoHPC {
     Symmetric,
     Asymmetric,
   };
-
 
 }
 #endif //CRYPTOHPC_CRYPTOHPC_HPP
