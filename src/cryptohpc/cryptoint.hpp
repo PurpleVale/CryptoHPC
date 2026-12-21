@@ -297,8 +297,64 @@ namespace CryptoHPC {
       return *this + minus_other;
     }
 
-    // TODO MAYBE
-    CryptoInt operator*(const CryptoInt &) const;
+
+    /**
+     * @brief Computes the exact double-width product between this CryptoInt and another of the same bit-width
+     *
+     * Computes the exact product using block-by-block multiplication with 128-bit
+     * intermediates and returns a double-width result so that multiplication never
+     * overflows. Only non-zero blocks are processed.
+     *
+     * @param other The right-hand operand (must have the same bit-width).
+     * @return CryptoInt<bits * 2> The exact signed product of `*this` and `other`.
+     */
+    CryptoInt<bits*2> mul_wide(const CryptoInt<bits>& other) const requires (bits < 4096){
+      if (is_zero() || other.is_zero()) {
+        return CryptoInt<bits*2>(0);
+      }
+
+      std::array<bit_block_t, 2 * blocks> res = mul_raw(other);
+
+      // result is negative if and only if the two operands have different signs
+      return CryptoInt<bits*2>(res, negative != other.negative);
+    }
+
+    /**
+    * @brief Multiplies two CryptoInts and returns a same-width result
+    *
+    * Computes the full product and truncates it to bits if it fits.
+    * It works for all allowed bit-widths including bits == 4096.
+    *
+    * @param other The right-hand operand.
+    * @return CryptoInt<bits> The signed product of `*this` and `other`.
+    * @throws std::overflow_error If the product requires more than bits
+    *         (i.e., any block in the upper half of the raw product is non-zero).
+    */
+    CryptoInt<bits> operator*(const CryptoInt<bits>& other) const {
+      if (is_zero() || other.is_zero()) {
+        return CryptoInt<bits>(0);
+      }
+
+      // temporary buffer to store the long result
+      std::array<bit_block_t, 2 * blocks> res = mul_raw(other);
+
+      // check if any block in the upper half is non-zero
+      for (size_t i = blocks; i < 2 * blocks; i++) {
+        if (res[i] != 0) {
+          throw std::overflow_error("Overflow has occurred");
+        }
+      }
+
+      // return a value with the same-width
+      std::array<bit_block_t, blocks> low_half;
+      for (size_t i = 0; i < blocks; i++) {
+        low_half[i] = res[i];
+      }
+
+      return CryptoInt<bits>(low_half, negative != other.negative);
+    }
+
+    // TODO
     CryptoInt operator/(const CryptoInt &) const;
     CryptoInt operator%(const CryptoInt &) const;
 
@@ -338,7 +394,7 @@ namespace CryptoHPC {
      * @brief Computes `(*this)^2` using 128-bit intermediate arithmetic.
      *
      * Exploits symmetry: $A^2 = \sum_i a_i^2 B^{2i} + 2 \sum_{i<j} a_i a_j B^{i+j}$ with $B = 2^{64}$,
-     * cutting limb multiplications nearly in half compared to general multiplication.
+     * cutting block multiplications nearly in half compared to general multiplication.
      *
      * @return Double-width, non-negative `CryptoInt<bits * 2>`.
      * @note Uses `unsigned __int128` (GCC/Clang). A portable 32-bit-halves fallback can be added for MSVC.
@@ -352,10 +408,9 @@ namespace CryptoHPC {
 
       // A single block-by-block product + carry is at most 2^128 - 1, which fits in __uint128_t
       // Max value: (2^64 - 1)^2 + (2^64 - 1) + (2^64 - 1) = 2^128 - 1 (no overflow)
-      __extension__ using u128 = unsigned __int128; // __extension__ silences -Wpedantic
 
       // 1. Products: a_i * a_j for i < j (each computed once)
-      for (size_t i=0; i<=top; i++) {
+      for (size_t i=0; i<top; i++) {
         bit_block_t carry = 0;
         for (size_t j = i + 1; j<=top; ++j) {
           //u128 since at most is 2^128-1
@@ -430,7 +485,40 @@ namespace CryptoHPC {
       return CryptoInt<bits/2>(high_part, negative);
     }
 
+    /**
+    * @brief Computes the raw unsigned block-by-block product of `*this` and `other`
+    *
+    * Performs multiplication over the non-zero blocks using 128-bit intermediates to avoid per-block carry overflow.
+    * Signs are ignored; callers are responsible for computing the resulting sign and handling zero operands.
+    *
+    * @param other The right-hand operand (same bit-width).
+    * @return std::array<bit_block_t, 2 * blocks> Double-width block array holding |`*this`| * |`other`|.
+    */
+    std::array<bit_block_t, 2 * blocks> mul_raw(const CryptoInt<bits>& other) const {
+      // number of non-zero blocks for the two factors
+      const size_t num_block_a = top + 1;
+      const size_t num_block_b = other.top + 1;
 
+      // compute the full product into a double-width (at most 2 * blocks)
+      std::array<bit_block_t, 2*blocks> out{};
+
+      for (size_t i = 0; i < num_block_a; i++) {
+        bit_block_t carry = 0;
+
+        // multiplies a[i] by every block b[j] of the second number, adding both the previous partial sum
+        // already sitting in out[i + j] and the carry from the previous step
+        for (size_t j = 0; j < num_block_b; j++) {
+
+          // maximum value (2^64 -1)^2 + 2*(2^64 - 1) = 2^128 - 1
+          const u128 t = static_cast<u128>(digits[i]) * other.digits[j] + out[i + j] + carry;
+          out[i + j] = static_cast<bit_block_t>(t);
+          carry = static_cast<bit_block_t>(t >> 64);
+        }
+        out[i + num_block_b] = carry; // after finishing row i, we write the final carry in the last free slot
+      }
+
+      return out;
+    }
 
     bool is_prime() const;
     bool is_odd() const {

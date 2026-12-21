@@ -2,6 +2,8 @@
 #define CRYPTOHPC_CRYPTOHPC_HPP
 
 #include <climits>
+#include <cstddef>
+#include <cstdint>
 
 using bit_block_t = uint64_t;
 inline constexpr size_t BIT_BLOCK_LEN = sizeof(bit_block_t) * CHAR_BIT;
@@ -16,6 +18,8 @@ bits ==  512 || bits == 1024 || bits == 2048 || bits == 4096, \
 );
 
 namespace CryptoHPC {
+
+  __extension__ using u128 = unsigned __int128;
 
   enum CipherType {
     RSA,
