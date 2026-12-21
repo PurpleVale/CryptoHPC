@@ -78,6 +78,14 @@ namespace CryptoHPC {
 
     ~CryptoInt() = default;
 
+    /**
+    * @brief Three-way comparison operator providing strong ordering
+    * This custom `operator<=>` automatically synthesizes `<`, `<=`, `>`, and `>=`
+    * @param other The `CryptoInt` to compare against.
+    * @return `std::strong_ordering::less` if `*this < other`,
+    *         `std::strong_ordering::equal` if `*this == other`, or
+    *         `std::strong_ordering::greater` if `*this > other`.
+    */
     std::strong_ordering operator<=>(const CryptoInt& other) const {
 
       // if only one is negative the negative one is smaller
@@ -113,6 +121,15 @@ namespace CryptoHPC {
     //       (A <=> B) == 0 does compile and work with your custom operator<=>.
     //       But A == B and A != B will not compile for performance reasons (unless you define operator==)
 
+    /**
+    * @brief Adds a single unsigned 64-bit block (`bit_block_t`) to this `CryptoInt<bits>`.
+    * Fast path for adding a small non-negative scalar. If `*this` is negative,
+    * falls back to `operator+(const CryptoInt<bits>&)`.
+    *
+    * @param number Unsigned 64-bit value to be added
+    * @return Sum as a `CryptoInt<bits>`.
+    * @throws std::overflow_error If the result exceeds the representable range of `bits`.
+    */
     CryptoInt<bits> operator+(const bit_block_t& number) const {
 
       if (!negative) {
@@ -139,6 +156,14 @@ namespace CryptoHPC {
 
     }
 
+    /**
+    * @brief Adds two full-width `CryptoInt<bits>` values using two's-complement block arithmetic.
+    * Handles all sign combinations (positive, negative, and zero).
+    *
+    * @param other The right-hand operand
+    * @return Sum as a `CryptoInt<bits>`
+    * @throws std::overflow_error If the result overflows `bits` bits
+    */
     CryptoInt<bits> operator+(const CryptoInt<bits>& other) const {
 
       // fast computation for base cases
@@ -223,6 +248,16 @@ namespace CryptoHPC {
       return result;
     }
 
+    /**
+    * @brief Subtracts a single 64-bit unsigned block (`bit_block_t`) from this `CryptoInt<bits>`.
+    * Fast path for subtracting a small non-negative scalar. It is used when `*this` is negative and
+    * we can sum their modulus and then consider sign -. When `*this` is non-negative, falls back
+    * to `operator-(const CryptoInt<bits>&)`.
+    *
+    * @param number Unsigned 64-bit value to subtract
+    * @return Difference as a `CryptoInt<bits>`
+    * @throws std::overflow_error If the result overflows `bits` bits
+    */
     CryptoInt<bits> operator-(const bit_block_t& number) const {
       if (negative) {
         CryptoInt<bits> result(*this);
@@ -247,6 +282,15 @@ namespace CryptoHPC {
       return *this - CryptoInt<bits>(number);
     }
 
+    /**
+    * @brief Subtracts another `CryptoInt<bits>` from this integer.
+    * Negates `other` (preserving non-negative zero) and delegates to
+    * `operator+(const CryptoInt<bits>&)`.
+    *
+    * @param other The subtrahend
+    * @return Difference as a `CryptoInt<bits>`
+    * @throws std::overflow_error If the result overflows `bits` bits
+    */
     CryptoInt<bits> operator-(const CryptoInt<bits> & other) const {
       CryptoInt<bits> minus_other = other;
       if (!other.is_zero()) minus_other.negative = !other.negative; // To avoid having -0 when *this and other are both 0
@@ -265,6 +309,12 @@ namespace CryptoHPC {
     // CryptoInt operator/=(const CryptoInt &) const;
     // CryptoInt operator%=(const CryptoInt &) const;
 
+    /**
+    * @brief Stream insertion operator outputting the sign and space-separated hexadecimal blocks (MSB first).
+    * @param os    Output stream
+    * @param other The `CryptoInt` to print
+    * @return Reference to the output stream `os`
+    */
     friend std::ostream& operator<< (std::ostream& os, const CryptoInt<bits>& other) {
       std::stringstream stream;
 
@@ -285,14 +335,13 @@ namespace CryptoHPC {
     private:
 
     /**
-    * @brief Computes (*this)^2 using 128-bit intermediates.
-    *
-    * Exploits symmetry: A^2 = sum(a_i^2 * B^(2i)) + 2 * sum_{i<j}(a_i * a_j * B^(i+j)) where B = 2^64.
-    * It uses 128-bit intermediates (unsigned __int128) which cover GCC/Clang on Linux and MinGW.
-    * Possible future implementation: the 32-bit splitting trick, to be able to compile also on MSVC. We can use
-    *                                 unsigned __int128 when available, otherwise the 32-bit case.
-    *
-    * @return Double-width non-negative CryptoInt<bits * 2>.
+     * @brief Computes `(*this)^2` using 128-bit intermediate arithmetic.
+     *
+     * Exploits symmetry: $A^2 = \sum_i a_i^2 B^{2i} + 2 \sum_{i<j} a_i a_j B^{i+j}$ with $B = 2^{64}$,
+     * cutting limb multiplications nearly in half compared to general multiplication.
+     *
+     * @return Double-width, non-negative `CryptoInt<bits * 2>`.
+     * @note Uses `unsigned __int128` (GCC/Clang). A portable 32-bit-halves fallback can be added for MSVC.
      */
     CryptoInt<bits*2> square() const requires (bits < 4096) {
       if (is_zero()) {
@@ -351,7 +400,10 @@ namespace CryptoHPC {
       return CryptoInt<bits * 2>(r, false); // always positive
     }
 
-    // Returns the lower half of the integer (the least significant blocks: [0, blocks/2 - 1])
+    /**
+    * @brief Extracts the lower half of the integer (the least significant blocks `[0, blocks/2 - 1]`).
+    * @return Half-width `CryptoInt<bits/2>` preserving the sign of `*this` (unless zero)
+    */
     CryptoInt<bits/2> low() const requires (bits > 64){
       std::array<bit_block_t, blocks/2> low_part;
 
@@ -362,7 +414,10 @@ namespace CryptoHPC {
       return CryptoInt<bits/2>(low_part, negative);
     };
 
-    // Returns the upper half of the integer (most significant blocks: [blocks/2, blocks - 1])
+    /**
+    * @brief Extracts the upper half of the integer (most significant blocks `[blocks/2, blocks - 1]`).
+    * @return Half-width `CryptoInt<bits/2>` preserving the sign of `*this` (unless zero)
+    */
     CryptoInt<bits/2> high() const requires (bits > 64) {
       std::array<bit_block_t, blocks/2> high_part;
 
@@ -417,8 +472,8 @@ namespace CryptoHPC {
       bool carry = true;
       for (auto i = 0; i < blocks && carry; i++) {
         bit_block_t old = arr[i];
-        arr[i] = arr[i] + (carry?1:0);
-        if (old > arr[i]) { //overflow occured
+        ++arr[i];
+        if (old > arr[i]) { //overflow occurred
           carry = true;
         } else {
           carry = false;

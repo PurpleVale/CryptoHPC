@@ -1,4 +1,5 @@
 // Unit Tests to check the correctness of constructors (scalar and array), number of bits, top pointer, random
+//            to check operator<< which prints strings
 
 #include <gtest/gtest.h>
 #include <cryptohpc/cryptoint.hpp>
@@ -244,4 +245,52 @@ TEST(CryptoIntRandom, OddFlagSetsLeastSignificantBit) {
         const CryptoInt<256> r = CryptoInt<256>::random(true);
         EXPECT_EQ(r.digits[0] % 2, 1); //LSB of the least significant block is 1
     }
+}
+
+
+/* Print strings */
+// 1. Zero must print with a '+' prefix
+TEST(CryptoIntStream, FormatsZero) {
+    std::ostringstream os;
+    os << CryptoInt<64>(0);
+    EXPECT_EQ(os.str(), "+0000000000000000");
+
+    // Negative zero is normalized to +0
+    os.str(""); // to clear os buffer (otherwise it prints +0000000000000000+0000000000000000)
+    os << CryptoInt<64>(0, true);
+    EXPECT_EQ(os.str(), "+0000000000000000");
+
+    os.str(""); // to clear os buffer
+    os << CryptoInt<128>(0);
+    EXPECT_EQ(os.str(), "+0000000000000000 0000000000000000");
+}
+
+// 2. Blocks must be printed most-significant first (digits[blocks-1] down to digits[0]) in lowercase hex.
+TEST(CryptoIntStream, FormatOrder) {
+    const std::array<bit_block_t, 2> arr{0x1, 0xdeadbeef};
+    const CryptoInt<128> x(arr, false);
+    const CryptoInt<128> y(arr, true);
+
+    std::ostringstream os;
+    os << x;
+    EXPECT_EQ(os.str(), "+00000000deadbeef 0000000000000001");
+
+    os.str("");
+    os << y;
+    EXPECT_EQ(os.str(), "-00000000deadbeef 0000000000000001");
+}
+
+// 3. Printing supports chaining and stream flags are not modified
+TEST(CryptoIntStream, OutputBehaviour) {
+    const CryptoInt<64> x(0x10);
+    const CryptoInt<64> y(2, true);
+
+    std::ostringstream os;
+    os << x << " " << 16;  // 16 should still print in decimal ("16"), not hex ("10")
+    EXPECT_EQ(os.str(), "+0000000000000010 16");
+
+    os.str("");
+
+    os << x << " | " << y;
+    EXPECT_EQ(os.str(), "+0000000000000010 | -0000000000000002");
 }
